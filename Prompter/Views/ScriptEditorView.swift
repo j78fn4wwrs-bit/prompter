@@ -25,6 +25,50 @@ struct ScriptEditorView: View {
                                  names: script.markerNames ?? [:]).filter { $0.kind == .marker }
     }
 
+    private var chipRow: some View {
+        HStack(spacing: 8) {
+            LensGlassChip(text: "\(script.wordCount) words", systemImage: "text.word.spacing")
+            let chapters = ScriptOutline.lines(script.text).filter { $0.headingLevel > 0 }.count
+            if chapters > 0 {
+                LensGlassChip(text: "\(chapters) chapter\(chapters == 1 ? "" : "s")", systemImage: "text.book.closed")
+            }
+            let markerCount = script.markerOffsets?.count ?? 0
+            if markerCount > 0 {
+                // Wide: shows/hides the side panel. Compact (iPhone): opens the list as a sheet.
+                Button {
+                    if isWide { showMarkerPanel.toggle() } else { showMarkerSheet = true }
+                } label: {
+                    LensGlassChip(text: "\(markerCount) marker\(markerCount == 1 ? "" : "s")", systemImage: "bookmark.fill")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(markerCount) markers, show list")
+            }
+            Button { addMarkerAtCursor() } label: {
+                if isWide {
+                    Label("Add Marker", systemImage: "bookmark")
+                } else {
+                    // iPhone: icon-only so the row (and Read time) fits on one line.
+                    Label("Add Marker", systemImage: "bookmark").labelStyle(.iconOnly)
+                }
+            }
+            .buttonStyle(LensGlassButtonStyle(role: .secondary, fontSize: 14, horizontalPadding: 12))
+            .fixedSize()
+            .accessibilityLabel("Add marker at cursor")
+            if let markerNote {
+                // The transient note is the one item allowed to shorten if space runs out.
+                Text(markerNote).foregroundStyle(LensGlassColor.secondaryLabel)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+            if isWide { readTimeButton }
+        }
+        .font(.caption)
+        .foregroundStyle(LensGlassColor.secondaryLabel)
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+    }
+
     var body: some View {
         HStack(spacing: 0) {
         VStack(spacing: 0) {
@@ -33,47 +77,11 @@ struct ScriptEditorView: View {
                 .foregroundStyle(LensGlassColor.label)
                 .padding(.horizontal)
                 .padding(.top, 8)
-            HStack(spacing: 8) {
-                LensGlassChip(text: "\(script.wordCount) words", systemImage: "text.word.spacing")
-                let chapters = ScriptOutline.lines(script.text).filter { $0.headingLevel > 0 }.count
-                if chapters > 0 {
-                    LensGlassChip(text: "\(chapters) chapter\(chapters == 1 ? "" : "s")", systemImage: "text.book.closed")
-                }
-                let markerCount = script.markerOffsets?.count ?? 0
-                if markerCount > 0 {
-                    // Wide: shows/hides the side panel. Compact (iPhone): opens the list as a sheet.
-                    Button {
-                        if isWide { showMarkerPanel.toggle() } else { showMarkerSheet = true }
-                    } label: {
-                        LensGlassChip(text: "\(markerCount) marker\(markerCount == 1 ? "" : "s")", systemImage: "bookmark.fill")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(markerCount) markers, show list")
-                }
-                Button { addMarkerAtCursor() } label: {
-                    if isWide {
-                        Label("Add Marker", systemImage: "bookmark")
-                    } else {
-                        // iPhone: icon-only so the row (and Read time) fits on one line.
-                        Label("Add Marker", systemImage: "bookmark").labelStyle(.iconOnly)
-                    }
-                }
-                .buttonStyle(LensGlassButtonStyle(role: .secondary, fontSize: 14, horizontalPadding: 12))
-                .fixedSize()
-                .accessibilityLabel("Add marker at cursor")
-                if let markerNote {
-                    // The transient note is the one item allowed to shorten if space runs out.
-                    Text(markerNote).foregroundStyle(LensGlassColor.secondaryLabel)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Spacer(minLength: 0)
-                if isWide { readTimeButton }
+            ViewThatFits(in: .horizontal) {
+                chipRow
+                // Too wide (large text, small phone): scroll sideways instead of widening the editor.
+                ScrollView(.horizontal, showsIndicators: false) { chipRow }
             }
-            .font(.caption)
-            .foregroundStyle(LensGlassColor.secondaryLabel)
-            .padding(.horizontal)
-            .padding(.vertical, 6)
             if !isWide {
                 // iPhone: Read time gets its own line so it never wraps into a letter column.
                 HStack {
