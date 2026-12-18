@@ -217,7 +217,6 @@ final class CaptureSpike: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
         notes.append("audio data output canAdd=\(canAudio) (movie output already attached: \(movieAttached))")
         session.commitConfiguration()
         let outputs = session.outputs.map { String(describing: type(of: $0)) }.joined(separator: ",")
-        let inputs = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device.localizedName }.joined(separator: ",")
         log("A: \(notes.joined(separator: "; "))")
         let inputDetail = session.inputs.map { i -> String in
             let ports = i.ports.map { "\($0.mediaType.rawValue)" }.joined(separator: "+")

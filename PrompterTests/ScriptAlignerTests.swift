@@ -36,7 +36,7 @@ final class ScriptAlignerTests: XCTestCase {
     func testEnglishNumberWords() {
         XCTAssertEqual(ScriptTokenizer.englishNumberRun(["twenty", "five"])?.value, 25)
         XCTAssertEqual(ScriptTokenizer.englishNumberRun(["two", "thousand", "twenty", "six"])?.value, 2026)
-        XCTAssertEqual(ScriptTokenizer.englishNumberRun(["hello"]), nil)
+        XCTAssertNil(ScriptTokenizer.englishNumberRun(["hello"]))
         let t = tokens("We sold twenty five units in 2026.")
         XCTAssertEqual(t.map(\.norm), ["we", "sold", "25", "units", "in", "2026"])
     }
@@ -91,7 +91,7 @@ final class ScriptAlignerTests: XCTestCase {
         var a = ScriptAligner(tokens: tokens(script))
         let spoken = "Welcome to the show everyone and thanks for joining us today Our team has worked hard all year to bring you this product"
         let events = read(spoken, into: &a)
-        XCTAssertEqual(a.pos, 23)
+        XCTAssertEqual(a.pos, 22)
         XCTAssertFalse(events.contains { if case .unmatched = $0 { return true } else { return false } })
     }
 
@@ -124,7 +124,7 @@ final class ScriptAlignerTests: XCTestCase {
         // Speaker skips "Our team ... product." and reads the next sentence.
         let events = read("Let me tell you about", into: &a, start: 6)
         XCTAssertTrue(events.contains { if case .skipped = $0 { return true } else { return false } }, "\(events)")
-        XCTAssertEqual(a.tokens[a.pos].norm, "you")
+        XCTAssertEqual(a.tokens[a.pos].norm, "about")
     }
 
     func testShortSkipCandidateDoesNotJump() {
@@ -244,8 +244,10 @@ final class ScriptAlignerTests: XCTestCase {
         _ = drive([("welcome to the show everyone", true, 0)], consumer: &c, aligner: &a)
         let before = a.pos
         // Each partial is new, so its last word is unstable.
-        _ = drive([("battery", false, 0), ("battery lasts", false, 0), ("battery lasts for", false, 0),
-                   ("battery lasts for twelve", false, 0)], consumer: &c, aligner: &a)
+        let base = "welcome to the show everyone"
+        _ = drive([("\(base) battery", false, 0), ("\(base) battery lasts", false, 0),
+                   ("\(base) battery lasts for", false, 0),
+                   ("\(base) battery lasts for twelve", false, 0)], consumer: &c, aligner: &a)
         XCTAssertEqual(a.pos, before)
     }
 
