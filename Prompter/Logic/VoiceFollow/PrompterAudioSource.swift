@@ -133,6 +133,11 @@ final class EngineAudioSource: PrompterAudioSource, @unchecked Sendable {
             throw AudioSourceError.engineStartFailed(error.localizedDescription)
         }
         let input = engine.inputNode
+        // Repeat-proof: installing a second tap on the same bus raises an exception.
+        if tapped {
+            input.removeTap(onBus: 0)
+            tapped = false
+        }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw AudioSourceError.audioInputUnavailable

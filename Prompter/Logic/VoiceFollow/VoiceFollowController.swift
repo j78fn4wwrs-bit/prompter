@@ -33,9 +33,9 @@ enum VoiceFollowCopy {
         "Voice-follow needs Microphone and Speech Recognition access. You can turn them on in Settings."
     static let fallbackMessage =
         "Voice-follow stopped. Your script will scroll at the speed you set."
-    static let introTitle = "Follow your voice on-device"
+    static let introTitle = "Let your script follow your voice"
     static let introMessage =
-        "Steady Prompter listens through your microphone and uses on-device speech recognition to scroll at your pace. Your audio stays on your device."
+        "Steady Prompter listens through your microphone and recognizes your speech on your device to scroll at your pace. To follow your voice, it doesn't send your audio to Apple or anywhere else."
 }
 
 /// Owns availability checks, permissions, recognizer, audio source, aligner, and speed controller
@@ -71,6 +71,8 @@ final class VoiceFollowController: ObservableObject {
     private var pausedByBackground = false
     private var audioSourceProvider: (() -> PrompterAudioSource)?
     private let overrideResumeDelay: TimeInterval
+    /// Incremented by stop(); an in-flight permission request that finishes afterwards is ignored.
+    private var sessionGeneration = 0
 
     // Alignment and speed drive (M3/M4).
     private var lines: [ScriptLine] = []
@@ -187,8 +189,10 @@ final class VoiceFollowController: ObservableObject {
     func requestPermissionsAndPrepare(locale candidate: Locale = SpeechLocaleResolver.candidate(setting: nil)) async -> VoiceFollowState {
         let initial = prepare(locale: candidate)
         guard case .needsPermission(let needSpeech, let needMic) = initial else { return initial }
+        let generation = sessionGeneration
         if needSpeech {
             let speech = await speechPermissionRequester()
+            guard generation == sessionGeneration else { return state }
             if speech == .denied {
                 enterUnavailable(.speechPermissionDenied)
                 return state
@@ -200,6 +204,7 @@ final class VoiceFollowController: ObservableObject {
         }
         if needMic {
             let mic = await micPermissionRequester()
+            guard generation == sessionGeneration else { return state }
             if mic == .denied {
                 enterUnavailable(.microphonePermissionDenied)
                 return state
@@ -245,6 +250,7 @@ final class VoiceFollowController: ObservableObject {
             }
         } catch {
             // Never crash (including if the DEBUG fallback placeholder is reached): drop to manual scroll.
+            audioSource.stop()
             recognizer.stop()
             enterFallback(.audioUnavailable)
             return
@@ -285,6 +291,7 @@ final class VoiceFollowController: ObservableObject {
     }
 
     func stop() {
+        sessionGeneration += 1
         pausedByInterruption = false
         pausedByBackground = false
         overrideResumeTask?.cancel()
@@ -359,6 +366,7 @@ final class VoiceFollowController: ObservableObject {
             }
             audioSource = newSource
         } catch {
+            newSource.stop()
             enterFallback(.audioUnavailable)
         }
     }
@@ -488,13 +496,14 @@ final class VoiceFollowController: ObservableObject {
         audioSource?.stop()
         audioSource = nil
         recognizer.stop()
-        eventTask?.cancel()
-        eventTask = nil
+        // The event stream allows one consumer, so the event task is not cancelled here.
+        // It lives as long as the controller; events outside a listening state are ignored.
         isListening = false
     }
 
     private func listenForEvents() {
-        eventTask?.cancel()
+        // Start the single consumer once; restarting it would attach a second iterator to the stream.
+        guard eventTask == nil else { return }
         let stream = recognizer.events
         eventTask = Task { [weak self] in
             for await event in stream {
@@ -565,6 +574,13 @@ final class VoiceFollowController: ObservableObject {
         case "lost":
             isListening = true
             state = .lost
+        case "paused":
+            isListening = true
+            state = .listening
+            isPausedInSpeech = true
+        case "manual":
+            isListening = true
+            state = .manualOverride
         default:
             break
         }

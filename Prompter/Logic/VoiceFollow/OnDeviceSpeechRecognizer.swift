@@ -31,6 +31,9 @@ final class OnDeviceSpeechRecognizer: SpeechRecognizing, @unchecked Sendable {
     private var nextTaskID = 0
     private var current: TaskSlot?
     private var retiring: [TaskSlot] = []
+    /// Retired tasks kept alive for their final result. Bounded so a task that never reports an end
+    /// can't accumulate across restarts (M7 hardening).
+    static let maxRetiringTasks = 2
     private var consecutiveFailures = 0
     private var timer: DispatchSourceTimer?
     private let clock: @Sendable () -> TimeInterval
@@ -76,6 +79,10 @@ final class OnDeviceSpeechRecognizer: SpeechRecognizing, @unchecked Sendable {
             throw RecognitionStartError.unavailable(.onDeviceRecognitionUnsupported)
         }
         queue.sync {
+            // Repeat-proof: a second start tears down any earlier session first.
+            if self.listening || self.current != nil || !self.retiring.isEmpty {
+                self.tearDownTasks()
+            }
             self.locale = locale
             self.listening = true
             self.consecutiveFailures = 0
@@ -87,20 +94,30 @@ final class OnDeviceSpeechRecognizer: SpeechRecognizing, @unchecked Sendable {
     func stop() {
         queue.sync {
             listening = false
-            timer?.cancel()
-            timer = nil
-            lock.lock(); bufferTarget = nil; lock.unlock()
-            if let current {
-                current.request.endAudio()
-                current.task?.cancel()
-            }
-            for slot in retiring {
-                slot.request.endAudio()
-                slot.task?.cancel()
-            }
-            current = nil
-            retiring.removeAll()
+            tearDownTasks()
         }
+    }
+
+    /// Ends and cancels the current and retired tasks and stops the restart timer (on queue).
+    private func tearDownTasks() {
+        timer?.cancel()
+        timer = nil
+        lock.lock(); bufferTarget = nil; lock.unlock()
+        if let current {
+            current.request.endAudio()
+            current.task?.cancel()
+        }
+        for slot in retiring {
+            slot.request.endAudio()
+            slot.task?.cancel()
+        }
+        current = nil
+        retiring.removeAll()
+    }
+
+    /// Test hook: number of retired tasks still held.
+    var retiringTaskCount: Int {
+        queue.sync { retiring.count }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
@@ -156,6 +173,10 @@ final class OnDeviceSpeechRecognizer: SpeechRecognizing, @unchecked Sendable {
         if let old {
             old.request.endAudio()
             retiring.append(old)
+        }
+        while retiring.count > Self.maxRetiringTasks {
+            let stale = retiring.removeFirst()
+            stale.task?.cancel()
         }
         _ = restarting
     }
@@ -213,11 +234,7 @@ final class OnDeviceSpeechRecognizer: SpeechRecognizing, @unchecked Sendable {
 
     private func fail(_ failure: VoiceFollowRecognitionFailure) {
         listening = false
-        timer?.cancel()
-        timer = nil
-        lock.lock(); bufferTarget = nil; lock.unlock()
-        current?.task?.cancel()
-        current = nil
+        tearDownTasks()
         onFailure?(failure)
         NotificationCenter.default.post(name: VoiceFollowRecognitionFailure.notification, object: self,
                                         userInfo: [VoiceFollowRecognitionFailure.notificationKey: failure])

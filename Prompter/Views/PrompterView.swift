@@ -284,16 +284,10 @@ struct PrompterView: View {
             camera.stopSession()
             remote.stop()
         }
-        .alert(VoiceFollowCopy.introTitle, isPresented: $showVoiceIntro) {
-            Button("Continue") {
-                voiceFollowSeenIntro = true
-                Task { await enableVoiceFollowWithPermissions() }
+        .overlay {
+            if showVoiceIntro {
+                voiceIntroCard
             }
-            Button("Cancel", role: .cancel) {
-                voiceFollowEnabled = false
-            }
-        } message: {
-            Text(VoiceFollowCopy.introMessage)
         }
         .sheet(item: $paywallFeature, onDismiss: { keyboardFocused = true }) { feature in
             PaywallView(feature: feature).environmentObject(store)
@@ -765,7 +759,8 @@ struct PrompterView: View {
             .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel("Camera")
 
-            proButton(icon: "waveform", active: voiceFollowEnabled && store.isPro, feature: .voiceFollow) {
+            proButton(icon: "waveform", active: voiceFollowEnabled && store.isPro, feature: .voiceFollow,
+                      activeColor: LensGlassColor.yellow, dimmed: voiceFollowUnavailable) {
                 toggleVoiceFollow()
             }
             .frame(minWidth: 44, minHeight: 44)
@@ -790,6 +785,13 @@ struct PrompterView: View {
             remoteButton
         }
         .font(.title2)
+    }
+
+    /// Voice-follow is on but can't run for this language/device or without permission: dimmed grey glyph.
+    private var voiceFollowUnavailable: Bool {
+        guard voiceFollowEnabled && store.isPro else { return false }
+        if case .unavailable = voice.state { return true }
+        return false
     }
 
     private var remoteButton: some View {
@@ -902,17 +904,20 @@ struct PrompterView: View {
         Binding(get: { Double(scaledFont) }, set: { fontSize = $0 })
     }
 
-    private func proButton(icon: String, active: Bool, feature: ProFeature, action: @escaping () -> Void) -> some View {
+    private func proButton(icon: String, active: Bool, feature: ProFeature,
+                           activeColor: Color = .red, dimmed: Bool = false,
+                           action: @escaping () -> Void) -> some View {
         Button {
             if store.isPro { action() } else { paywallFeature = feature }
         } label: {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: icon)
-                    .foregroundStyle(active ? Color.red : LensGlassColor.label)
+                    .foregroundStyle(dimmed ? LensGlassColor.label.opacity(0.35) : (active ? activeColor : LensGlassColor.label))
                 if !store.isPro {
+                    // 1.2 (Jim): lock badge moved 2.5 pt up and right so it clears the glyph.
                     Image(systemName: "lock.fill")
                         .font(.system(size: 10))
-                        .offset(x: 8, y: -6)
+                        .offset(x: 10.5, y: -8.5)
                 }
             }
         }
@@ -1469,6 +1474,51 @@ struct PrompterView: View {
         }
     }
 
+    /// First-enable intro (1.2, Jim): opaque card over a dimmed prompter so the script doesn't show through.
+    private var voiceIntroCard: some View {
+        ZStack {
+            Color.black.opacity(0.6)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { }
+            VStack(spacing: 14) {
+                Text(VoiceFollowCopy.introTitle)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(LensGlassColor.label)
+                Text(VoiceFollowCopy.introMessage)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(LensGlassColor.secondaryLabel)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    showVoiceIntro = false
+                    voiceFollowSeenIntro = true
+                    Task { await enableVoiceFollowWithPermissions() }
+                } label: {
+                    Text("Continue")
+                }
+                .buttonStyle(LensGlassButtonStyle(role: .primary, fontSize: 18))
+                .frame(height: 50)
+                .padding(.top, 4)
+                Button("Cancel") {
+                    showVoiceIntro = false
+                    voiceFollowEnabled = false
+                }
+                .font(.body)
+                .buttonStyle(.plain)
+                .foregroundStyle(LensGlassColor.secondaryLabel)
+                .frame(minHeight: 44)
+            }
+            .padding(22)
+            .background(LensGlassColor.card, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 32)
+            .frame(maxWidth: 440)
+            .accessibilityAddTraits(.isModal)
+        }
+        .transition(.opacity)
+    }
+
     private func openAppSettings() {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(url)
@@ -1512,6 +1562,15 @@ struct PrompterView: View {
             voiceFollowEnabled = true
             showControls = true
             voice.applyDebugDemoState("denied")
+        case "on":
+            store.debugUnlock = true
+            voiceFollowEnabled = true
+            showControls = true
+        case "lost", "paused", "manual":
+            store.debugUnlock = true
+            voiceFollowEnabled = true
+            showControls = false
+            voice.applyDebugDemoState(mode)
         default:
             break
         }

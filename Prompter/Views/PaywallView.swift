@@ -12,6 +12,7 @@ struct PaywallView: View {
 
     var body: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(spacing: 14) {
@@ -29,12 +30,17 @@ struct PaywallView: View {
                     }
                     Text("One payment. Yours forever. No subscription, no account.")
                         .foregroundStyle(LensGlassColor.secondaryLabel)
+                    if feature == .voiceFollow {
+                        featureRow("waveform", "Voice-follow scrolling: your script follows your voice on-device at your pace")
+                    }
                     featureRow("video.fill", "Record yourself with the front camera while your script scrolls, saved to Photos")
                     featureRow("keyboard", "Keyboard and clicker control: space to play/pause, arrows for speed and markers, ⌘+/⌘− for text size")
                     featureRow("paintpalette.fill", "Any custom text and background color (the basic presets are free)")
                     featureRow("appletvremote.gen4.fill", "Control this prompter from a second iPhone or iPad nearby (the remote device stays free)")
                     featureRow("clock.fill", "Estimated read time for every script")
-                    featureRow("waveform", "Voice-follow scrolling: your script follows your voice on-device at your pace")
+                    if feature != .voiceFollow {
+                        featureRow("waveform", "Voice-follow scrolling: your script follows your voice on-device at your pace")
+                    }
 
                     if store.isPro {
                         Label("Pro is unlocked. Thank you!", systemImage: "checkmark.seal.fill")
@@ -78,6 +84,19 @@ struct PaywallView: View {
                 .padding()
                 .background(LensGlassColor.card.opacity(0.9), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .padding()
+                // Keep the last rows (Privacy/Terms, and the debug-only test toggle) above the bottom edge.
+                .padding(.bottom, 24)
+                .id("paywallBottom")
+            }
+            #if DEBUG
+            .onAppear {
+                if ProcessInfo.processInfo.arguments.contains("-PaywallScrollBottom") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        proxy.scrollTo("paywallBottom", anchor: .bottom)
+                    }
+                }
+            }
+            #endif
             }
             .background(LensGlassBackground())
             .toolbar {

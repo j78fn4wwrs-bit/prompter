@@ -21,7 +21,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key><false/>
 	<key>NSCameraUsageDescription</key><string>Steady Prompter uses the front camera to record you while you read your script.</string>
 	<!-- DRAFT: speech and microphone strings below are pending Diane's copy review (plan PERB-26-001.13 section 10.1). -->
-	<key>NSSpeechRecognitionUsageDescription</key><string>Steady Prompter uses speech recognition on your device to follow your voice and scroll your script at your pace. Your audio stays on your device.</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>Steady Prompter uses speech recognition to follow your voice and scroll your script at your pace. Voice-follow is set to run on your device.</string>
 	<!-- DRAFT pending Diane's copy review. Previous text: "Steady Prompter records your voice along with the video while you read your script." -->
 	<key>NSMicrophoneUsageDescription</key><string>Steady Prompter uses the microphone to record your voice with your video and to follow your voice while your script scrolls.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key><string>Steady Prompter saves your finished recordings to your Photos library.</string>

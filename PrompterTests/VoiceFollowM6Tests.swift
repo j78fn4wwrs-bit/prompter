@@ -272,4 +272,80 @@ final class VoiceFollowM6Tests: XCTestCase {
         XCTAssertEqual(c.alignerPosition, 3)
         XCTAssertEqual(c.state, .listening)
     }
+
+    // MARK: M7 hardening
+
+    /// Events must still reach the controller after pause/resume and stop/start cycles
+    /// (the recognition event stream has a single consumer).
+    func testEventsStillDeliveredAfterPauseResumeAndStopStart() async {
+        let fake = FakeSpeechRecognizer()
+        let c = VoiceFollowController(recognizer: fake,
+                                      availabilityCheck: { _ in self.makeReport(.available(localeIdentifier: "en-US")) })
+        var received: [Int] = []
+        c.onEvent = { received.append($0.taskID) }
+        c.prepare()
+        c.startListening(audioSource: FakeAudioSource())
+        fake.emit(RecognitionEvent(text: "one", isFinal: false, taskID: 0))
+        for _ in 0..<50 where received.count < 1 { try? await Task.sleep(for: .milliseconds(20)) }
+
+        c.pauseListening()
+        c.startListening(audioSource: FakeAudioSource())
+        XCTAssertEqual(c.state, .listening)
+        fake.emit(RecognitionEvent(text: "two", isFinal: false, taskID: 1))
+        for _ in 0..<50 where received.count < 2 { try? await Task.sleep(for: .milliseconds(20)) }
+
+        c.stop()
+        c.prepare()
+        c.startListening(audioSource: FakeAudioSource())
+        XCTAssertEqual(c.state, .listening)
+        fake.emit(RecognitionEvent(text: "three", isFinal: false, taskID: 2))
+        for _ in 0..<50 where received.count < 3 { try? await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(received, [0, 1, 2])
+        c.stop()
+    }
+
+    /// Repeated stop calls and stop while not listening are harmless.
+    func testRepeatedStopIsSafe() {
+        let fake = FakeSpeechRecognizer()
+        let audio = FakeAudioSource()
+        let c = VoiceFollowController(recognizer: fake,
+                                      availabilityCheck: { _ in self.makeReport(.available(localeIdentifier: "en-US")) })
+        c.stop()
+        c.prepare()
+        c.startListening(audioSource: audio)
+        c.stop()
+        c.stop()
+        XCTAssertEqual(c.state, .off)
+        XCTAssertFalse(c.isListening)
+        XCTAssertTrue(audio.stopped)
+    }
+
+    /// Plan sections 7.7 and 14: every tunable default.
+    func testAllTuningDefaultsMatchPlanSections77And14() {
+        let t = VoiceFollowTuning.default
+        XCTAssertEqual(t.forwardWindow, 6)
+        XCTAssertEqual(t.fuzzyMin, 0.75)
+        XCTAssertEqual(t.confMin, 0.3)
+        XCTAssertEqual(t.skipWindow, 60)
+        XCTAssertEqual(t.skipRunMin, 4)
+        XCTAssertEqual(t.backWindow, 25)
+        XCTAssertEqual(t.repeatRun, 3)
+        XCTAssertEqual(t.pauseGap, 0.8)          // section 14 #7
+        XCTAssertEqual(t.adlibSlowAfter, 2.5)    // section 14 #6
+        XCTAssertEqual(t.lostAfter, 8)
+        XCTAssertEqual(t.paceWindow, 6)
+        XCTAssertEqual(t.minWPS, 0.8)
+        XCTAssertEqual(t.maxWPS, 5.0)
+        XCTAssertEqual(t.Kp, 1.2)
+        XCTAssertEqual(t.tau, 0.35)
+        XCTAssertEqual(t.maxAccel, 250)
+        XCTAssertEqual(t.maxSpeedFactor, 2.5)
+        XCTAssertEqual(t.absoluteMaxSpeed, 300)
+        XCTAssertEqual(t.glideMaxDuration, 0.6)
+        XCTAssertEqual(t.restartAfter, 50)
+        XCTAssertEqual(t.maxRestartFailures, 3)
+        XCTAssertEqual(t.fallbackHold, 2)
+        XCTAssertEqual(t.reviseWindow, 4)
+        XCTAssertEqual(VoiceFollowController.overrideResumeDelay, 2.0)  // section 14 #8
+    }
 }
