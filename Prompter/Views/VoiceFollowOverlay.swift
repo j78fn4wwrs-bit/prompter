@@ -54,11 +54,11 @@ struct VoiceFollowOverlay: View {
                 } else if let message = controller.statusMessage,
                           case .unavailable = controller.state {
                     statusBanner(message: message, showSettings: controller.needsSettingsRedirect)
-                        .padding(.top, 60)
+                        .padding(.top, 118)
                 } else if let message = controller.statusMessage,
                           case .fallback = controller.state {
                     statusBanner(message: message, showSettings: false)
-                        .padding(.top, 60)
+                        .padding(.top, 118)
                 }
                 Spacer()
             }
