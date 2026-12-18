@@ -71,8 +71,10 @@ struct VoiceFollowOverlay: View {
                 .padding(.vertical, 8)
         }
         .buttonStyle(.borderedProminent)
-        .tint(LensGlassColor.accent)
-        .foregroundStyle(.black)
+        // Jim (1.2): white semibold icon and label in both modes. The accent turns yellow in dark mode,
+        // so use its light-mode navy in both, since yellow means active/play in 1.0.
+        .tint(Color(red: 0x17 / 255.0, green: 0x3A / 255.0, blue: 0x7A / 255.0))
+        .foregroundStyle(.white)
         .accessibilityLabel("Voice-follow lost your place")
         .accessibilityHint("Re-syncs to the current line.")
     }
