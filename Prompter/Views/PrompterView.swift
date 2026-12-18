@@ -207,6 +207,11 @@ struct PrompterView: View {
             if allowRemote && store.isPro { remote.start() }
             voice.attach(engine: engine, reduceMotion: reduceMotion)
             voice.onFlash = { message in flash(message) }
+            voice.setAudioSourceProvider { [camera] in
+                (cameraMode && camera.isSessionRunning)
+                    ? camera.makeVoiceFollowAudioSource()
+                    : PrompterAudioSourceFactory.makeEngineSource()
+            }
             rebuildVoiceScript()
             #if DEBUG
             applyDebugVoiceDemoIfRequested()
@@ -224,8 +229,16 @@ struct PrompterView: View {
             voice.updateLayout(lineTops: newTops, defaultLineHeight: CGFloat(fontSize * 1.4))
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                voice.pauseListening()
+            voice.handleScenePhaseChange(active: phase == .active, isPlaying: engine.isPlaying)
+        }
+        .onChange(of: camera.isInterrupted) { _, interrupted in
+            if cameraMode && voiceFollowEnabled && store.isPro {
+                voice.handleCaptureInterruption(began: interrupted)
+            }
+        }
+        .onChange(of: camera.isReady) { _, ready in
+            if ready && cameraMode && voiceFollowEnabled && store.isPro && voice.state.isActiveSession {
+                voice.switchAudioSource(to: camera.makeVoiceFollowAudioSource())
             }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
@@ -740,7 +753,14 @@ struct PrompterView: View {
 
             proButton(icon: cameraMode ? "video.fill" : "video", active: cameraMode, feature: .camera) {
                 cameraMode.toggle()
-                if cameraMode { camera.prepare() } else { camera.stopSession() }
+                if cameraMode {
+                    camera.prepare()
+                } else {
+                    camera.stopSession()
+                    if voiceFollowEnabled && store.isPro && voice.state.isActiveSession {
+                        voice.switchAudioSource(to: PrompterAudioSourceFactory.makeEngineSource())
+                    }
+                }
             }
             .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel("Camera")
@@ -1442,6 +1462,13 @@ struct PrompterView: View {
         }
     }
 
+    private func nudgeByKeyboard(_ delta: CGFloat) {
+        engine.nudge(by: delta)
+        if voiceFollowEnabled && store.isPro {
+            voice.manualOverride(currentOffset: engine.offset)
+        }
+    }
+
     private func openAppSettings() {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(url)
@@ -1515,8 +1542,8 @@ struct PrompterView: View {
         case .tab:
             let back = press.modifiers.contains(.shift)
             action = { jumpRelative(back ? -1 : 1, markersOnly: true) }
-        case .pageDown: action = { engine.nudge(by: step) }
-        case .pageUp: action = { engine.nudge(by: -step) }
+        case .pageDown: action = { nudgeByKeyboard(step) }
+        case .pageUp: action = { nudgeByKeyboard(-step) }
         case .home: action = { jumpToTop() }
         default:
             if chars == "m" {

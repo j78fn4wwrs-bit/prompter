@@ -66,6 +66,11 @@ final class VoiceFollowController: ObservableObject {
     private let clock: () -> TimeInterval
     private(set) var locale: Locale?
     private var failureObserver: NSObjectProtocol?
+    private var interruptionObservers: [NSObjectProtocol] = []
+    private var pausedByInterruption = false
+    private var pausedByBackground = false
+    private var audioSourceProvider: (() -> PrompterAudioSource)?
+    private let overrideResumeDelay: TimeInterval
 
     // Alignment and speed drive (M3/M4).
     private var lines: [ScriptLine] = []
@@ -94,18 +99,28 @@ final class VoiceFollowController: ObservableObject {
              let granted = await AVAudioApplication.requestRecordPermission()
              return granted ? .granted : .denied
          },
+         overrideResumeDelay: TimeInterval = 2.0,
          clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.recognizer = recognizer
         self.tuning = tuning
         self.availabilityCheck = availabilityCheck
         self.speechPermissionRequester = speechPermissionRequester
         self.micPermissionRequester = micPermissionRequester
+        self.overrideResumeDelay = overrideResumeDelay
         self.clock = clock
         self.speedController = VoiceSpeedController(tuning: tuning)
+        registerSystemAudioObservers()
     }
 
     deinit {
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
+        interruptionObservers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    /// Registers a provider used to recreate the active audio source when resuming from an interruption
+    /// or audio route change (plan section 10.3).
+    func setAudioSourceProvider(_ provider: @escaping () -> PrompterAudioSource) {
+        audioSourceProvider = provider
     }
 
     // MARK: Script and engine wiring
@@ -125,7 +140,14 @@ final class VoiceFollowController: ObservableObject {
         aligner = ScriptAligner(tokens: tokens, tuning: tuning, cjk: cjk)
         consumer = PartialResultConsumer(locale: activeLocale, tuning: tuning)
         offsetMap = TokenOffsetMap(tokens: tokens, lines: lines, lineTops: lineTops, defaultLineHeight: self.defaultLineHeight)
+        // If edited while listening, keep the aligner synced to the current reading line instead of jumping to top.
+        if state.isActiveSession, let engine {
+            aligner.resync(toLine: offsetMap.lineID(at: engine.offset))
+        }
     }
+
+    /// Current aligner token index, exposed for tests.
+    var alignerPosition: Int { aligner.pos }
 
     func updateLayout(lineTops: [Int: CGFloat], defaultLineHeight: CGFloat) {
         self.lineTops = lineTops
@@ -263,6 +285,8 @@ final class VoiceFollowController: ObservableObject {
     }
 
     func stop() {
+        pausedByInterruption = false
+        pausedByBackground = false
         overrideResumeTask?.cancel()
         overrideResumeTask = nil
         stopAudioAndRecognition()
@@ -284,8 +308,9 @@ final class VoiceFollowController: ObservableObject {
         state = .manualOverride
         if let engine { engine.speedMultiplier = 0 }
         overrideResumeTask?.cancel()
+        let delay = overrideResumeDelay
         overrideResumeTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.overrideResumeDelay))
+            try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, self.state == .manualOverride else { return }
             let offset = self.engine?.offset ?? currentOffset
             let line = self.offsetMap.lineID(at: offset)
@@ -315,6 +340,93 @@ final class VoiceFollowController: ObservableObject {
     func resyncToCurrentLine() {
         let offset = engine?.offset ?? 0
         resync(toLine: offsetMap.lineID(at: offset), glide: false)
+    }
+
+    // MARK: Camera source switching and interruptions (plan sections 6.7 and 10.3)
+
+    /// Hands off microphone audio to newSource (e.g. toggling camera on/off while listening)
+    /// without restarting the aligner or losing the current position.
+    func switchAudioSource(to newSource: PrompterAudioSource) {
+        guard state == .listening || state == .manualOverride || state == .lost else { return }
+        audioSource?.stop()
+        audioSource = nil
+        do {
+            try newSource.start { [recognizer] buffer in
+                switch buffer {
+                case .pcm(let pcm): recognizer.append(pcm)
+                case .sample(let sample): recognizer.append(sampleBuffer: sample)
+                }
+            }
+            audioSource = newSource
+        } catch {
+            enterFallback(.audioUnavailable)
+        }
+    }
+
+    /// Handles AVAudioSession interruptions (phone calls, Siri, etc.).
+    func handleAudioInterruption(began: Bool, shouldResume: Bool) {
+        if began {
+            guard state == .listening || state == .manualOverride || state == .lost else { return }
+            pausedByInterruption = true
+            pauseListening()
+        } else if pausedByInterruption {
+            pausedByInterruption = false
+            guard shouldResume, state == .pausedByUser, let provider = audioSourceProvider else { return }
+            startListening(audioSource: provider())
+        }
+    }
+
+    /// Handles AVAudioSession route changes (headset plugged in or unplugged).
+    func handleAudioRouteChange(reason: AVAudioSession.RouteChangeReason) {
+        guard state == .listening || state == .manualOverride || state == .lost else { return }
+        switch reason {
+        case .oldDeviceUnavailable, .newDeviceAvailable:
+            if let provider = audioSourceProvider {
+                switchAudioSource(to: provider())
+            }
+        default:
+            break
+        }
+    }
+
+    /// Handles AVCaptureSession interruptions (iPad Split View / Slide Over when camera mode is on).
+    func handleCaptureInterruption(began: Bool) {
+        handleAudioInterruption(began: began, shouldResume: true)
+    }
+
+    /// Handles app backgrounding and returning to foreground.
+    func handleScenePhaseChange(active: Bool, isPlaying: Bool) {
+        if !active {
+            guard state == .listening || state == .manualOverride || state == .lost else { return }
+            pausedByBackground = true
+            pauseListening()
+        } else if pausedByBackground {
+            pausedByBackground = false
+            guard isPlaying, state == .pausedByUser, let provider = audioSourceProvider else { return }
+            startListening(audioSource: provider())
+        }
+    }
+
+    private func registerSystemAudioObservers() {
+        let center = NotificationCenter.default
+        interruptionObservers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let optionsRaw = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
+            MainActor.assumeIsolated {
+                self?.handleAudioInterruption(began: type == .began, shouldResume: shouldResume)
+            }
+        })
+        interruptionObservers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+            MainActor.assumeIsolated {
+                self?.handleAudioRouteChange(reason: reason)
+            }
+        })
     }
 
     // MARK: Engine frame drive

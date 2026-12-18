@@ -281,19 +281,32 @@ enum ScriptTokenizer {
         while i < cleaned.count {
             let w = cleaned[i]
             if let v = numberWords[w] {
-                if v < 10 && lastWasUnit && current >= 10 && current < 100 && current % 10 == 0 {
-                    current += v // twenty five
-                } else if sawNumber && v >= 10 && current > 0 && current < 100 && v % 10 == 0 && !lastWasUnit {
-                    // "nineteen eighty": year-style, e.g. 19 80
-                    total = (total + current) * 100
+                if v < 10 && current >= 20 && current < 100 && current % 10 == 0 {
+                    // "twenty five" -> 25, "eighty four" -> 84
+                    current += v
+                } else if sawNumber && total == 0 && current >= 10 && current <= 29 && v >= 10 && v < 100 && !lastWasUnit {
+                    // Year-style: "nineteen eighty [four]" -> 1980 (+4), "twenty twenty [six]" -> 2020 (+6),
+                    // "nineteen twelve" -> 1912, "twenty fourteen" -> 2014.
+                    total = current * 100
                     current = v
                 } else if sawNumber && current > 0 && v < 10 && lastWasUnit {
+                    break
+                } else if sawNumber && current > 0 && current < 10 && v < 100 {
                     break
                 } else {
                     current += v
                 }
                 lastWasUnit = v < 10
                 sawNumber = true
+            } else if (w == "oh" || w == "o"), sawNumber, total == 0, current >= 10, current <= 29,
+                      i + 1 < cleaned.count, let unit = numberWords[cleaned[i + 1]], unit > 0, unit < 10 {
+                // Year-style: "nineteen oh four" -> 1904, "twenty oh five" -> 2005.
+                total = current * 100
+                current = unit
+                lastWasUnit = true
+                i += 2
+                consumed = i
+                continue
             } else if w == "hundred", sawNumber {
                 current = max(current, 1) * 100
                 lastWasUnit = false
@@ -301,9 +314,11 @@ enum ScriptTokenizer {
                 total += max(current, 1) * 1000
                 current = 0
                 lastWasUnit = false
-            } else if w == "and", sawNumber, i + 1 < cleaned.count,
+            } else if w == "and", sawNumber,
+                      (current == 0 || (current >= 100 && current % 100 == 0)),
+                      i + 1 < cleaned.count,
                       numberWords[cleaned[i + 1]] != nil {
-                // "one hundred and five"
+                // "one hundred and five", "two thousand and six" (not "1984 and 2026")
             } else {
                 break
             }

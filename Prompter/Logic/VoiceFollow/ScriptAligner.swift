@@ -123,7 +123,9 @@ struct ScriptAligner: Sendable {
                         break
                     }
                 }
-                if skipRun.count >= tuning.skipRunMin, isUnique(run: skipRun, from: max(0, pos - tuning.backWindow), to: skipEnd) {
+                if skipRun.count >= tuning.skipRunMin,
+                   !isAllFiller(run: skipRun),
+                   isUnique(run: skipRun, from: max(0, pos - tuning.backWindow), to: skipEnd) {
                     pos = skipRun.last!
                     skipRun = []
                     backRun = []
@@ -201,6 +203,18 @@ struct ScriptAligner: Sendable {
         unmatchedRun = 0
         unmatchedSince = nil
         matchedRunContinues = true
+    }
+
+    /// Common English filler/function words that alone cannot confirm a skip (plan section 7.4).
+    static let commonFillerWords: Set<String> = [
+        "the", "a", "an", "and", "or", "but", "to", "of", "in", "on", "at", "for", "with",
+        "is", "are", "was", "were", "be", "it", "this", "that", "you", "we", "i",
+        "so", "um", "uh", "like", "well", "just", "now", "then", "here", "there",
+    ]
+
+    /// True if every word in the candidate skip run is common filler (no substantive content word).
+    private func isAllFiller(run: [Int]) -> Bool {
+        run.allSatisfy { Self.commonFillerWords.contains(tokens[$0].norm) }
     }
 
     /// The run's token sequence must appear only once within the search range.

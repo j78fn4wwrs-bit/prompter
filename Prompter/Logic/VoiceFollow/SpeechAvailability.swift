@@ -142,10 +142,23 @@ enum SpeechLocaleResolver {
         }
     }
 
-    /// English without a region match defaults to en-US (section 6.4); otherwise the first match.
+    /// Market-aware default when no exact regional match exists (plan section 6.4):
+    /// - English defaults to en-US.
+    /// - Spanish (including es-419 Latin America) prefers es-MX, then es-US, then es-CO/es-CL.
+    /// - Portuguese prefers pt-BR.
     private static func preferredDefault(language: String, in locales: [Locale]) -> Locale? {
-        if language == "en", let us = locales.first(where: { bcp47($0).lowercased() == "en-us" }) {
-            return us
+        let preferredByLanguage: [String: [String]] = [
+            "en": ["en-us"],
+            "es": ["es-mx", "es-us", "es-co", "es-cl"],
+            "pt": ["pt-br"],
+            "ar": ["ar-sa", "ar-ae"],
+        ]
+        if let prefs = preferredByLanguage[language] {
+            for target in prefs {
+                if let match = locales.first(where: { bcp47($0).lowercased() == target }) {
+                    return match
+                }
+            }
         }
         return locales.first
     }
