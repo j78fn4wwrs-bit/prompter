@@ -45,11 +45,22 @@ final class VoiceFollowSpikeModel: ObservableObject {
         #endif
 
         // Permissions (the spike asks directly; the app itself asks only on first enable, section 10.2).
-        let speech = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
-            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+        // "-VoiceFollowSpikeNoPrompt" skips the permission prompts (for unattended Simulator runs).
+        let noPrompt = ProcessInfo.processInfo.arguments.contains("-VoiceFollowSpikeNoPrompt")
+        let speech: SFSpeechRecognizerAuthorizationStatus
+        let mic: Bool
+        let cam: Bool
+        if noPrompt {
+            speech = SFSpeechRecognizer.authorizationStatus()
+            mic = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+            cam = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        } else {
+            speech = await withCheckedContinuation { (c: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+                SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+            }
+            mic = await AVCaptureDevice.requestAccess(for: .audio)
+            cam = await AVCaptureDevice.requestAccess(for: .video)
         }
-        let mic = await AVCaptureDevice.requestAccess(for: .audio)
-        let cam = await AVCaptureDevice.requestAccess(for: .video)
         log("permissions: speech=\(SpeechPermission(speech).rawValue) mic=\(mic) camera=\(cam)")
 
         // Runtime locale checks: English and other languages (section 13 M1 definition of done).
@@ -62,8 +73,8 @@ final class VoiceFollowSpikeModel: ObservableObject {
         let onDevice = SpeechAvailability.onDeviceSupportedLocales().map { SpeechLocaleResolver.bcp47($0) }
         log("on-device locales (\(onDevice.count)): \(onDevice.joined(separator: ","))")
 
-        await CaptureSpike(log: log).run(seconds: 12)
-        await EngineSpike(log: log).run(seconds: 8)
+        await CaptureSpike(log: { [self] line in self.log(line) }).run(seconds: 12)
+        await EngineSpike(log: { [self] line in self.log(line) }).run(seconds: 8)
         log("SPIKE DONE")
     }
 }
@@ -114,6 +125,8 @@ final class CaptureSpike: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
     private var formats: Set<String> = []
     private var recognizer: SpikeRecognizer?
     private var movieResult: String = "not finished"
+    private var runtimeError: String?
+    private var observers: [NSObjectProtocol] = []
 
     init(log: @escaping @Sendable (String) -> Void) { self.log = log }
 
@@ -128,10 +141,18 @@ final class CaptureSpike: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
             return
         }
 
+        observers.append(NotificationCenter.default.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] n in
+            let e = n.userInfo?[AVCaptureSessionErrorKey] as? NSError
+            self?.runtimeError = e.map { "\($0.domain) \($0.code): \($0.localizedDescription)" } ?? "unknown"
+        })
+        observers.append(NotificationCenter.default.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] n in
+            self?.log("A: session was interrupted, reason=\(String(describing: n.userInfo?[AVCaptureSessionInterruptionReasonKey]))")
+        })
         await withCheckedContinuation { c in
             sessionQueue.async { self.session.startRunning(); c.resume() }
         }
         log("A: session running=\(session.isRunning) interrupted=\(session.isInterrupted)")
+        log("A: runtime error so far: \(runtimeError ?? "none")")
         try? await Task.sleep(for: .seconds(1.5))
         log("A: audio buffers before recording = \(counts().total)")
 
@@ -180,7 +201,7 @@ final class CaptureSpike: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
         }
         if let mic = AVCaptureDevice.default(for: .audio),
            let input = try? AVCaptureDeviceInput(device: mic), session.canAddInput(input) {
-            session.addInput(input); notes.append("mic added")
+            session.addInput(input); notes.append("mic added (\(mic.localizedName), connected=\(mic.isConnected))")
         } else {
             notes.append("mic NOT available/added")
         }
@@ -198,13 +219,21 @@ final class CaptureSpike: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
         let outputs = session.outputs.map { String(describing: type(of: $0)) }.joined(separator: ",")
         let inputs = session.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device.localizedName }.joined(separator: ",")
         log("A: \(notes.joined(separator: "; "))")
-        log("A: inputs=[\(inputs)] outputs=[\(outputs)]")
+        let inputDetail = session.inputs.map { i -> String in
+            let ports = i.ports.map { "\($0.mediaType.rawValue)" }.joined(separator: "+")
+            return "\(type(of: i)) ports=\(ports)"
+        }.joined(separator: ", ")
+        log("A: inputs=[\(inputDetail)] outputs=[\(outputs)]")
         if let c = audioOutput.connection(with: .audio) {
             log("A: audio data connection active=\(c.isActive) enabled=\(c.isEnabled)")
         } else {
             log("A: audio data output has NO audio connection")
         }
         return canMovie && canAudio
+    }
+
+    private func setMovieResult(_ text: String) {
+        lock.lock(); movieResult = text; lock.unlock()
     }
 
     private func counts() -> (total: Int, recording: Int, formats: Set<String>) {
@@ -233,12 +262,19 @@ final class CaptureSpike: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate
                     from connections: [AVCaptureConnection], error: Error?) {
         lock.lock(); isMovieRecording = false; lock.unlock()
         let ok = error == nil || ((error as NSError?)?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? false)
-        let asset = AVURLAsset(url: outputFileURL)
-        let audio = asset.tracks(withMediaType: .audio)
-        let video = asset.tracks(withMediaType: .video)
         let size = (try? FileManager.default.attributesOfItem(atPath: outputFileURL.path)[.size] as? Int) ?? 0
-        let audioDur = audio.first.map { String(format: "%.2fs", $0.timeRange.duration.seconds) } ?? "-"
-        movieResult = "finishedOK=\(ok) error=\(error?.localizedDescription ?? "none") duration=\(String(format: "%.2f", asset.duration.seconds))s videoTracks=\(video.count) audioTracks=\(audio.count) audioDuration=\(audioDur) bytes=\(size)"
+        let errorText = error?.localizedDescription ?? "none"
+        Task {
+            let asset = AVURLAsset(url: outputFileURL)
+            let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            let video = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+            let duration = (try? await asset.load(.duration).seconds) ?? 0
+            var audioDur = "-"
+            if let track = audio.first, let range = try? await track.load(.timeRange) {
+                audioDur = String(format: "%.2fs", range.duration.seconds)
+            }
+            self.setMovieResult("finishedOK=\(ok) error=\(errorText) duration=\(String(format: "%.2f", duration))s videoTracks=\(video.count) audioTracks=\(audio.count) audioDuration=\(audioDur) bytes=\(size)")
+        }
     }
 }
 
