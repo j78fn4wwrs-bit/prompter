@@ -33,4 +33,7 @@ enum PrefKey {
     static let seeded = "seededSample"
     static let prompterMarkerRail = "prompterMarkerRail"
     static let editorMarkerPanel = "editorMarkerPanel"
+    static let voiceFollowEnabled = "voiceFollowEnabled"
+    static let voiceFollowLocale = "voiceFollowLocale"
+    static let voiceFollowSeenIntro = "voiceFollowSeenIntro"
 }

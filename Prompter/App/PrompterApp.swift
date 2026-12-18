@@ -15,6 +15,10 @@ struct PrompterApp: App {
             if VoiceFollowSpikeModel.isRequested {
                 // M1 audio spike only; launch with "-VoiceFollowSpike".
                 VoiceFollowSpikeView()
+            } else if ProcessInfo.processInfo.arguments.contains("-VoiceFollowDemo") {
+                PrompterView(script: Script(title: "Sample Script", text: Script.sampleText))
+                    .environmentObject(store)
+                    .tint(LensGlassColor.accent)
             } else {
                 rootView
             }

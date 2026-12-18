@@ -27,6 +27,14 @@ final class CameraRecorder: NSObject, ObservableObject, AVCaptureFileOutputRecor
     /// The coordinator only measures a preview that is already in a window.
     private var previewInWindow = false
 
+    /// Whether the capture session is currently running (plan section 5.2).
+    var isSessionRunning: Bool { session.isRunning }
+
+    /// Audio source attached to this capture session for voice-follow while camera mode is on.
+    func makeVoiceFollowAudioSource() -> PrompterAudioSource {
+        PrompterAudioSourceFactory.makeCaptureSource(session: session, sessionQueue: sessionQueue)
+    }
+
     /// True while iOS has paused the camera (e.g. Split View / Slide Over on iPads
     /// without multitasking camera access, or another app took the camera).
     @Published private(set) var isInterrupted: Bool = false

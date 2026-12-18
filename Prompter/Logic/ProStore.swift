@@ -103,7 +103,7 @@ final class ProStore: ObservableObject {
 
 /// Which Pro feature opened the paywall, so the sheet can say why.
 enum ProFeature: String, Identifiable {
-    case camera, colors, keyboard, readTime, remote, general
+    case camera, colors, keyboard, readTime, remote, voiceFollow, general
     var id: String { rawValue }
 
     var icon: String {
@@ -113,6 +113,7 @@ enum ProFeature: String, Identifiable {
         case .keyboard: return "keyboard"
         case .readTime: return "clock.fill"
         case .remote: return "appletvremote.gen4.fill"
+        case .voiceFollow: return "waveform"
         case .general: return "star.fill"
         }
     }
@@ -124,6 +125,7 @@ enum ProFeature: String, Identifiable {
         case .keyboard: return "Keyboard and clicker control is Pro"
         case .readTime: return "Read-time estimates are Pro"
         case .remote: return "Remote control of this prompter is Pro"
+        case .voiceFollow: return "Voice-follow scrolling is a Pro feature"
         case .general: return "Steady Prompter Pro"
         }
     }

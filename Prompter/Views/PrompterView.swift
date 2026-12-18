@@ -5,10 +5,17 @@ struct PrompterView: View {
     let script: Script
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: ProStore
     @StateObject private var engine = ScrollEngine()
     @StateObject private var camera = CameraRecorder()
     @StateObject private var remote = RemoteHost()
+    @StateObject private var voice = VoiceFollowController()
+    @AppStorage(PrefKey.voiceFollowEnabled) private var voiceFollowEnabled: Bool = false
+    @AppStorage(PrefKey.voiceFollowLocale) private var voiceFollowLocale: String = ""
+    @AppStorage(PrefKey.voiceFollowSeenIntro) private var voiceFollowSeenIntro: Bool = false
+    @State private var showVoiceIntro = false
     @AppStorage(RemotePrefKey.allowRemote) private var allowRemote: Bool = false
 
     @AppStorage(PrefKey.speed) private var speed: Double = 60
@@ -128,6 +135,17 @@ struct PrompterView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { togglePlay() }
                 .gesture(scrubGesture)
+                if voiceFollowEnabled && store.isPro {
+                    VoiceFollowOverlay(
+                        controller: voice,
+                        readingLineY: lineY,
+                        onResync: {
+                            voice.resyncToCurrentLine()
+                            flash("Re-synced")
+                        },
+                        onOpenSettings: openAppSettings
+                    )
+                }
                 if let countdown {
                     Text("\(countdown)")
                         .font(.system(size: 140, weight: .bold, design: .rounded))
@@ -187,13 +205,28 @@ struct PrompterView: View {
             }
             keyboardFocused = true
             if allowRemote && store.isPro { remote.start() }
+            voice.attach(engine: engine, reduceMotion: reduceMotion)
+            voice.onFlash = { message in flash(message) }
+            rebuildVoiceScript()
+            #if DEBUG
+            applyDebugVoiceDemoIfRequested()
+            #endif
         }
         .onReceive(remote.commands) { command in handleRemote(command) }
         .onReceive(remote.markerCommands) { command in handleRemoteMarker(command) }
         .onReceive(remote.scriptMessages) { message in handleRemoteScript(message) }
         .onChange(of: script.text) { _, _ in
             scriptRevision += 1
+            rebuildVoiceScript()
             sendRemoteState(force: true)
+        }
+        .onChange(of: lineTops) { _, newTops in
+            voice.updateLayout(lineTops: newTops, defaultLineHeight: CGFloat(fontSize * 1.4))
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                voice.pauseListening()
+            }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             if remote.status == .connected { sendRemoteState() }
@@ -212,7 +245,11 @@ struct PrompterView: View {
         .onChange(of: script.markerNames) { _, _ in sendRemoteState(force: true) }
         .onChange(of: script.markerTimecodes) { _, _ in sendRemoteState(force: true) }
         .onChange(of: store.isPro) { _, nowPro in
-            if !nowPro { remote.stop() }
+            if !nowPro {
+                remote.stop()
+                voiceFollowEnabled = false
+                voice.stop()
+            }
         }
         .onChange(of: speed) { _, newValue in engine.speed = newValue }
         .onChange(of: fontSize) { oldValue, newValue in
@@ -220,15 +257,30 @@ struct PrompterView: View {
             if oldValue > 0 { engine.offset *= CGFloat(newValue / oldValue) }
         }
         .onChange(of: engine.isPlaying) { _, playing in
-            if !playing && camera.isRecording { camera.stopRecording() }
+            if !playing {
+                if camera.isRecording { camera.stopRecording() }
+                voice.pauseListening()
+            }
             sendRemoteState()
         }
         .onDisappear {
             countdownTask?.cancel()
             hudTask?.cancel()
+            voice.stop()
             engine.reset()
             camera.stopSession()
             remote.stop()
+        }
+        .alert(VoiceFollowCopy.introTitle, isPresented: $showVoiceIntro) {
+            Button("Continue") {
+                voiceFollowSeenIntro = true
+                Task { await enableVoiceFollowWithPermissions() }
+            }
+            Button("Cancel", role: .cancel) {
+                voiceFollowEnabled = false
+            }
+        } message: {
+            Text(VoiceFollowCopy.introMessage)
         }
         .sheet(item: $paywallFeature, onDismiss: { keyboardFocused = true }) { feature in
             PaywallView(feature: feature).environmentObject(store)
@@ -273,6 +325,14 @@ struct PrompterView: View {
         return VStack(alignment: .leading, spacing: scaledFont * 0.25) {
             ForEach(lines) { line in
                 lineView(line, marked: marked.contains(line.id))
+                    .onTapGesture {
+                        if voice.state == .lost {
+                            voice.resync(toLine: line.id, glide: true)
+                            flash("Re-synced")
+                        } else {
+                            togglePlay()
+                        }
+                    }
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.frame(in: .named("script")).minY
                     } action: { y in
@@ -685,6 +745,12 @@ struct PrompterView: View {
             .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel("Camera")
 
+            proButton(icon: "waveform", active: voiceFollowEnabled && store.isPro, feature: .voiceFollow) {
+                toggleVoiceFollow()
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityLabel(voiceFollowEnabled && store.isPro ? "Voice-follow, on" : "Voice-follow, off")
+
             // Colors: basic presets are free, custom colors are Pro (inside the sheet).
             Button { showColors = true } label: {
                 Image(systemName: "paintpalette")
@@ -1063,6 +1129,9 @@ struct PrompterView: View {
             if cameraMode && store.isPro {
                 camera.startRecording()
             }
+            if voiceFollowEnabled && store.isPro {
+                startVoiceFollowSession()
+            }
         }
     }
 
@@ -1132,11 +1201,13 @@ struct PrompterView: View {
     private func jump(toLine index: Int, label: String) {
         guard let top = lineTops[index] else { return }
         engine.jump(to: top)
+        if voiceFollowEnabled && store.isPro { voice.resync(toLine: index) }
         flash(label)
     }
 
     private func jumpToTop() {
         engine.jump(to: 0)
+        if voiceFollowEnabled && store.isPro { voice.resync(toLine: 0) }
         flash("Top")
     }
 
@@ -1170,6 +1241,9 @@ struct PrompterView: View {
                 }
                 let start = dragStartOffset ?? 0
                 engine.offset = min(max(0, start - value.translation.height), engine.maxOffset)
+                if voiceFollowEnabled && store.isPro {
+                    voice.manualOverride(currentOffset: engine.offset)
+                }
             }
             .onEnded { _ in
                 dragStartOffset = nil
@@ -1311,6 +1385,112 @@ struct PrompterView: View {
     }
 
     /// Plain-key hardware keyboard / Bluetooth clicker handling.
+    // MARK: Voice-follow (1.2)
+
+    private var voiceFollowCandidateLocale: Locale {
+        SpeechLocaleResolver.candidate(setting: voiceFollowLocale.isEmpty ? nil : voiceFollowLocale)
+    }
+
+    private func rebuildVoiceScript() {
+        voice.updateScript(lines: lines, lineTops: lineTops, defaultLineHeight: CGFloat(fontSize * 1.4))
+    }
+
+    private func toggleVoiceFollow() {
+        if voiceFollowEnabled {
+            voiceFollowEnabled = false
+            voice.stop()
+            flash("Voice-follow off")
+            return
+        }
+        let check = voice.prepare(locale: voiceFollowCandidateLocale)
+        switch check {
+        case .ready:
+            voiceFollowEnabled = true
+            flash("Voice-follow on")
+        case .needsPermission:
+            if !voiceFollowSeenIntro {
+                showVoiceIntro = true
+            } else {
+                Task { await enableVoiceFollowWithPermissions() }
+            }
+        case .unavailable:
+            voiceFollowEnabled = true
+        default:
+            break
+        }
+    }
+
+    private func enableVoiceFollowWithPermissions() async {
+        let result = await voice.requestPermissionsAndPrepare(locale: voiceFollowCandidateLocale)
+        if result == .ready {
+            voiceFollowEnabled = true
+            flash("Voice-follow on")
+        } else if case .unavailable = result {
+            voiceFollowEnabled = true
+        }
+    }
+
+    private func startVoiceFollowSession() {
+        let status = voice.state == .pausedByUser ? .pausedByUser : voice.prepare(locale: voiceFollowCandidateLocale)
+        guard status == .ready || status == .pausedByUser else { return }
+        let source: PrompterAudioSource = (cameraMode && camera.isSessionRunning)
+            ? camera.makeVoiceFollowAudioSource()
+            : PrompterAudioSourceFactory.makeEngineSource()
+        voice.startListening(audioSource: source)
+        if voice.state == .listening {
+            flash("Listening")
+        }
+    }
+
+    private func openAppSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    #if DEBUG
+    private func applyDebugVoiceDemoIfRequested() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: "-VoiceFollowDemo"), idx + 1 < args.count else { return }
+        let mode = args[idx + 1]
+        switch mode {
+        case "off":
+            store.debugUnlock = true
+            voiceFollowEnabled = false
+            voice.stop()
+            showControls = true
+        case "locked":
+            store.debugUnlock = false
+            voiceFollowEnabled = false
+            showControls = true
+        case "paywall":
+            store.debugUnlock = false
+            paywallFeature = .voiceFollow
+        case "permission":
+            store.debugUnlock = true
+            voiceFollowEnabled = false
+            showControls = true
+            showVoiceIntro = true
+        case "listening":
+            store.debugUnlock = true
+            voiceFollowEnabled = true
+            showControls = false
+            voice.applyDebugDemoState("listening")
+        case "unavailable":
+            store.debugUnlock = true
+            voiceFollowEnabled = true
+            showControls = true
+            voice.applyDebugDemoState("unavailable")
+        case "denied":
+            store.debugUnlock = true
+            voiceFollowEnabled = true
+            showControls = true
+            voice.applyDebugDemoState("denied")
+        default:
+            break
+        }
+    }
+    #endif
+
     private func handleKey(_ press: KeyPress) -> KeyPress.Result {
         // ⌘ combos are handled by the hidden shortcut buttons.
         if press.modifiers.contains(.command) { return .ignored }

@@ -34,6 +34,7 @@ struct PaywallView: View {
                     featureRow("paintpalette.fill", "Any custom text and background color (the basic presets are free)")
                     featureRow("appletvremote.gen4.fill", "Control this prompter from a second iPhone or iPad nearby (the remote device stays free)")
                     featureRow("clock.fill", "Estimated read time for every script")
+                    featureRow("waveform", "Voice-follow scrolling: your script follows your voice on-device at your pace")
 
                     if store.isPro {
                         Label("Pro is unlocked. Thank you!", systemImage: "checkmark.seal.fill")

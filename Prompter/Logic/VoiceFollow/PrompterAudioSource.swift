@@ -5,8 +5,10 @@ import Foundation
 enum CaptureAudioStrategy: String, Sendable {
     /// Plan section 10.3 A: add AVCaptureAudioDataOutput next to AVCaptureMovieFileOutput.
     case dualOutput
-    /// Plan section 10.3 fallback: AVAssetWriter fed by video + audio data outputs, replacing the movie output.
+    #if DEBUG
+    /// Plan section 10.3 fallback placeholder: only selectable in DEBUG until the device spike finishes.
     case assetWriterFallback
+    #endif
 }
 
 /// A source of microphone buffers for recognition (plan section 5.1).
@@ -18,15 +20,16 @@ protocol PrompterAudioSource: AnyObject, Sendable {
 
 enum AudioSourceError: Error, Equatable {
     case cannotAddAudioOutput
-    /// The section 10.3 fallback is selected but not implemented yet (only needed if the device spike fails).
+    /// The section 10.3 fallback is selected in DEBUG but not implemented yet (only needed if the device spike fails).
     case fallbackNotImplemented
     case audioInputUnavailable
     case engineStartFailed(String)
 }
 
-/// Picks the audio source. Changing `strategy` is the one-line swap to the section 10.3 fallback.
+/// Picks the audio source. In Release only dualOutput exists; in DEBUG changing captureStrategy
+/// is the one-line swap to the section 10.3 fallback placeholder.
 enum PrompterAudioSourceFactory {
-    /// One-line swap point: set to `.assetWriterFallback` if the device spike shows dual output fails.
+    /// One-line swap point (DEBUG only until implemented): set to .assetWriterFallback if the device spike fails.
     static let captureStrategy: CaptureAudioStrategy = .dualOutput
 
     /// Camera mode on: audio from the camera's capture session.
@@ -36,8 +39,10 @@ enum PrompterAudioSourceFactory {
         switch strategy {
         case .dualOutput:
             return CaptureSessionAudioSource(session: session, sessionQueue: sessionQueue)
+        #if DEBUG
         case .assetWriterFallback:
             return AssetWriterAudioSource(session: session, sessionQueue: sessionQueue)
+        #endif
         }
     }
 
@@ -99,9 +104,10 @@ final class CaptureSessionAudioSource: NSObject, PrompterAudioSource, AVCaptureA
     }
 }
 
-/// Section 10.3 fallback placeholder: AVAssetWriter fed by AVCaptureVideoDataOutput +
-/// AVCaptureAudioDataOutput. Not implemented in M2 because the dual-output result is still
-/// pending Michael's device spike. Selecting it fails loudly instead of silently recording nothing.
+#if DEBUG
+/// Section 10.3 fallback placeholder (DEBUG only): AVAssetWriter fed by AVCaptureVideoDataOutput +
+/// AVCaptureAudioDataOutput. Not implemented yet because the dual-output result is pending Michael's
+/// device spike. If reached, VoiceFollowController catches the error and drops to manual scroll.
 final class AssetWriterAudioSource: PrompterAudioSource, @unchecked Sendable {
     init(session: AVCaptureSession, sessionQueue: DispatchQueue) {}
 
@@ -111,6 +117,7 @@ final class AssetWriterAudioSource: PrompterAudioSource, @unchecked Sendable {
 
     func stop() {}
 }
+#endif
 
 /// Camera mode off: tap on AVAudioEngine's input node (plan section 10.3 B).
 final class EngineAudioSource: PrompterAudioSource, @unchecked Sendable {
