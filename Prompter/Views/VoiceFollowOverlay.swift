@@ -21,6 +21,8 @@ struct VoiceFollowOverlay: View {
                         HStack(spacing: 6) {
                             Image(systemName: badge.icon)
                                 .font(.caption.weight(.semibold))
+                                // Paused: dim only the waveform glyph; the capsule and label stay as in Manual.
+                                .opacity(badge.dimmed ? 0.5 : 1.0)
                             Text(badge.label)
                                 .font(.caption.weight(.semibold))
                         }
@@ -28,7 +30,6 @@ struct VoiceFollowOverlay: View {
                         .padding(.vertical, 7)
                         .foregroundStyle(.white)
                         .background(.black.opacity(0.6), in: Capsule())
-                        .opacity(badge.dimmed ? 0.65 : 1.0)
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel(badge.accessibility)
                     }
@@ -40,20 +41,11 @@ struct VoiceFollowOverlay: View {
             }
 
             // Re-sync button when lost, or permission/unavailable banner.
+            GeometryReader { geo in
             VStack {
                 if controller.state == .lost {
-                    Button(action: onResync) {
-                        Label("Tap to Re-sync", systemImage: "arrow.trianglehead.2.clockwise")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(LensGlassColor.accent)
-                    .foregroundStyle(.black)
-                    .accessibilityLabel("Voice-follow lost your place")
-                    .accessibilityHint("Re-syncs to the current line.")
-                    .padding(.top, max(54, readingLineY + 18))
+                    resyncButton
+                        .padding(.top, resyncTop(in: geo.size))
                 } else if let message = controller.statusMessage,
                           dismissedMessage != message,
                           isBannerState {
@@ -63,10 +55,46 @@ struct VoiceFollowOverlay: View {
                 Spacer()
             }
             .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            }
         }
         .onChange(of: controller.state) { _, newState in
             announce(newState)
         }
+    }
+
+    private var resyncButton: some View {
+        Button(action: onResync) {
+            Label("Tap to re-sync", systemImage: "arrow.trianglehead.2.clockwise")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(LensGlassColor.accent)
+        .foregroundStyle(.black)
+        .accessibilityLabel("Voice-follow lost your place")
+        .accessibilityHint("Re-syncs to the current line.")
+    }
+
+    /// Top offset of the re-sync button (Jim, 1.2): centered in the empty area above the reading line,
+    /// with its bottom about 24 pt above the line, clear of the status pill at the trailing edge.
+    /// When that space is too small (short screens, landscape), it sits just above the controls panel area.
+    private func resyncTop(in size: CGSize) -> CGFloat {
+        let buttonHeight: CGFloat = 40
+        let gapAboveLine: CGFloat = 24
+        let aboveTop = readingLineY - gapAboveLine - buttonHeight
+        // Status pill sits at the trailing edge, so the centered button only meets it when the screen is narrow.
+        let buttonHalfWidth: CGFloat = 90
+        let pillWidth: CGFloat = 84
+        let clearOfPill = size.width / 2 + buttonHalfWidth + 6 <= size.width - 14 - pillWidth
+        let belowToolbar = aboveTop >= 64
+        if clearOfPill && belowToolbar {
+            return aboveTop
+        }
+        // Just above where the controls panel sits at the bottom (panel plus home-indicator inset).
+        let controlsReserve: CGFloat = size.width > size.height ? 150 : 250
+        return max(readingLineY + gapAboveLine, size.height - controlsReserve - buttonHeight)
     }
 
     private var isUnavailable: Bool {
@@ -144,7 +172,7 @@ struct VoiceFollowOverlay: View {
         switch state {
         case .listening: text = "Voice-follow listening"
         case .manualOverride: text = "Manual scroll"
-        case .lost: text = "Voice-follow lost your place. Tap to Re-sync."
+        case .lost: text = "Voice-follow lost your place."
         case .unavailable: text = controller.statusMessage
         case .fallback: text = controller.statusMessage
         default: text = nil
