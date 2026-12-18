@@ -55,9 +55,9 @@ final class ScriptAlignerTests: XCTestCase {
     func testContractionMatchesExpandedSpeech() {
         let t = tokens("We don't stop")
         let spoken = ScriptTokenizer.normalize(words: [RecognizedWord(text: "do"), RecognizedWord(text: "not")], locale: en)
-        // "do not" arrives as two words; the joined contraction form is accepted for "dont".
-        XCTAssertTrue(TokenSimilarity.similarity("do not".replacingOccurrences(of: " ", with: ""), t[1].norm) == 1)
-        XCTAssertEqual(spoken.count, 2)
+        // "do not" joins into one canonical token matching "don't".
+        XCTAssertEqual(spoken.count, 1)
+        XCTAssertEqual(TokenSimilarity.similarity(spoken[0], t[1]), 1)
         let joined = ScriptTokenizer.normalize(words: [RecognizedWord(text: "don't")], locale: en)[0]
         XCTAssertEqual(TokenSimilarity.similarity(joined, t[1]), 1)
     }

@@ -45,6 +45,14 @@ enum ScriptTokenizer {
                     i += count
                     continue
                 }
+                if isEnglish(locale), i + 1 < pieces.count,
+                   let pair = splitContractionPair(pieces[i].text, pieces[i + 1].text) {
+                    tokens.append(ScriptToken(index: tokens.count, norm: pair.norm,
+                                              variants: [pair.joined], lineID: line.id,
+                                              charStart: pieces[i].start, charEnd: pieces[i + 1].end))
+                    i += 2
+                    continue
+                }
                 let piece = pieces[i]
                 let forms = normalizedForms(piece.text, locale: locale)
                 if let primary = forms.first, !primary.isEmpty {
@@ -77,6 +85,15 @@ enum ScriptTokenizer {
                 let norm = String(value)
                 out.append(NormalizedWord(norm: norm, variants: [], confidence: conf, stable: false, characters: Array(norm)))
                 i += count
+                continue
+            }
+            if isEnglish(locale), i + 1 < pieces.count,
+               let pair = splitContractionPair(pieces[i].text, pieces[i + 1].text) {
+                let conf = min(pieces[i].confidence, pieces[i + 1].confidence)
+                out.append(NormalizedWord(norm: pair.norm, variants: [pair.joined],
+                                          confidence: conf, stable: false,
+                                          characters: Array(pair.norm)))
+                i += 2
                 continue
             }
             let forms = normalizedForms(pieces[i].text, locale: locale)
@@ -152,9 +169,11 @@ enum ScriptTokenizer {
         if latin {
             s = s.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US_POSIX"))
         }
-        // Contractions (English), before stripping punctuation.
+        // Contractions (English), trimming outer punctuation while keeping internal apostrophes.
+        let trimmedForContraction = s.trimmingCharacters(in: CharacterSet.punctuationCharacters.subtracting(CharacterSet(charactersIn: "'")))
         var forms: [String] = []
-        if isEnglish(locale), let expanded = contractions[s] {
+        if isEnglish(locale), let expanded = contractions[trimmedForContraction] {
+            s = trimmedForContraction
             // Canonical form is the expanded phrase without spaces so one token stays one token.
             let joined = strip(s.replacingOccurrences(of: "'", with: ""))
             let expansion = expanded.replacingOccurrences(of: " ", with: "")
@@ -219,6 +238,26 @@ enum ScriptTokenizer {
         "we've": "we have", "you've": "you have", "they've": "they have",
         "let's": "let us",
     ]
+
+    /// Reverse map from two-word English expansions ("do not", "we are", "can not") to their
+    /// canonical and joined contraction forms so split contractions match in both directions.
+    static let splitContractions: [String: (norm: String, joined: String)] = {
+        var map: [String: (norm: String, joined: String)] = [:]
+        for (contracted, expanded) in contractions where expanded.contains(" ") {
+            let norm = expanded.replacingOccurrences(of: " ", with: "")
+            let joined = contracted.replacingOccurrences(of: "'", with: "")
+            map[expanded] = (norm, joined)
+        }
+        map["can not"] = ("cannot", "cant")
+        return map
+    }()
+
+    static func splitContractionPair(_ first: String, _ second: String) -> (norm: String, joined: String)? {
+        let a = strip(first.precomposedStringWithCompatibilityMapping.lowercased().replacingOccurrences(of: "\u{2019}", with: "'"))
+        let b = strip(second.precomposedStringWithCompatibilityMapping.lowercased().replacingOccurrences(of: "\u{2019}", with: "'"))
+        guard !a.isEmpty, !b.isEmpty else { return nil }
+        return splitContractions["\(a) \(b)"]
+    }
 
     static let numberWords: [String: Int] = [
         "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,

@@ -14,15 +14,23 @@ final class ScrollEngine: NSObject, ObservableObject {
     var speed: Double = 60
     var maxOffset: CGFloat = 0
 
+    /// Voice-follow hook (plan section 5.2). When externalDrive is false (the default),
+    /// scrolling behaves identically to constant-speed auto-scroll and ignores speedMultiplier.
+    var externalDrive: Bool = false
+    /// Multiplier applied to speed when externalDrive is true. 0 holds position without pausing.
+    var speedMultiplier: Double = 1.0
+    /// Called on each display frame while playing under externalDrive, before advancing offset.
+    var onFrame: ((CFTimeInterval) -> Void)?
+
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
 
-    // Animated jump state.
+    // Animated jump / glide state.
     private var jumpFrom: CGFloat = 0
     private var jumpTo: CGFloat = 0
     private var jumpStart: CFTimeInterval = 0
     private var jumpDuration: CFTimeInterval = 0.35
-    private var isJumping = false
+    private(set) var isJumping = false
 
     func play() {
         if offset >= maxOffset && maxOffset > 0 { offset = 0 }
@@ -37,11 +45,29 @@ final class ScrollEngine: NSObject, ObservableObject {
         setIdleTimerDisabled(false)
     }
 
-    /// Smoothly scrolls to `target`. Keeps playing if it was playing.
+    /// Smoothly scrolls to target. Keeps playing if it was playing.
     func jump(to target: CGFloat) {
         jumpFrom = offset
         jumpTo = min(max(0, target), maxOffset)
         jumpStart = 0
+        jumpDuration = 0.35
+        isJumping = true
+        startLinkIfNeeded()
+    }
+
+    /// Smoothly glides to target for voice-follow re-sync and confirmed skips (plan section 5.2).
+    /// Reuses the eased jump path with a speed cap so it never looks like a snap.
+    func glide(to target: CGFloat, maxDuration: CFTimeInterval = 0.6, reduceMotion: Bool = false) {
+        let clamped = min(max(0, target), maxOffset)
+        let distance = abs(Double(clamped - offset))
+        guard distance > 0.5 else { return }
+        let cap = reduceMotion ? max(0.15, maxDuration * 0.6) : max(0.15, maxDuration)
+        // Cap average speed so short moves are brief and long moves stay smooth, never snapping.
+        let minDurationForSmoothness = distance / max(speed * 2.5, 180)
+        jumpFrom = offset
+        jumpTo = clamped
+        jumpStart = 0
+        jumpDuration = min(cap, max(0.15, minDurationForSmoothness))
         isJumping = true
         startLinkIfNeeded()
     }
@@ -79,10 +105,14 @@ final class ScrollEngine: NSObject, ObservableObject {
     }
 
     @objc private func step(_ displayLink: CADisplayLink) {
-        let now = displayLink.timestamp
+        step(at: displayLink.timestamp)
+    }
+
+    /// Internal frame stepper so unit tests can drive exact timestamps without a display link.
+    func step(at now: CFTimeInterval) {
         if isJumping {
             if jumpStart == 0 { jumpStart = now }
-            let t = min(1, (now - jumpStart) / jumpDuration)
+            let t = min(1, (now - jumpStart) / max(jumpDuration, 0.001))
             let eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2
             offset = jumpFrom + (jumpTo - jumpFrom) * CGFloat(eased)
             lastTimestamp = now
@@ -99,12 +129,24 @@ final class ScrollEngine: NSObject, ObservableObject {
         }
         let dt = now - lastTimestamp
         lastTimestamp = now
-        let next = offset + CGFloat(speed * dt)
-        if next >= maxOffset {
-            offset = maxOffset
-            pause()
+        if externalDrive {
+            onFrame?(dt)
+            let effectiveSpeed = speed * max(0, speedMultiplier)
+            let next = offset + CGFloat(effectiveSpeed * dt)
+            if maxOffset > 0 && next >= maxOffset {
+                offset = maxOffset
+                pause()
+            } else {
+                offset = next
+            }
         } else {
-            offset = next
+            let next = offset + CGFloat(speed * dt)
+            if next >= maxOffset {
+                offset = maxOffset
+                pause()
+            } else {
+                offset = next
+            }
         }
     }
 
