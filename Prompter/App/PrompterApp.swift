@@ -11,11 +11,24 @@ struct PrompterApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG
+            if VoiceFollowSpikeModel.isRequested {
+                // M1 audio spike only; launch with "-VoiceFollowSpike".
+                VoiceFollowSpikeView()
+            } else {
+                rootView
+            }
+            #else
+            rootView
+            #endif
+        }
+        .modelContainer(for: Script.self)
+    }
+
+    private var rootView: some View {
             ScriptListView()
                 .environmentObject(store)
                 .tint(LensGlassColor.accent)
                 .task { await store.start() }
-        }
-        .modelContainer(for: Script.self)
     }
 }
