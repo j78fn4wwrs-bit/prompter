@@ -16,6 +16,9 @@ struct ScriptListView: View {
     @State private var pasteError: String?
     @State private var showRemote = false
     @State private var paywallFeature: ProFeature?
+    @State private var showDisplaySettings = false
+    @AppStorage(PrefKey.captionsEnabled) private var captionsEnabled: Bool = CaptionSettings.defaultEnabled
+    @ObservedObject private var externalDisplay = ExternalDisplayCoordinator.shared
     @AppStorage(PrefKey.voiceFollowEnabled) private var voiceFollowEnabled: Bool = false
     @AppStorage(PrefKey.voiceFollowLocale) private var voiceFollowLocale: String = ""
 
@@ -93,6 +96,38 @@ struct ScriptListView: View {
                             }
                             Text("On-device speech recognition follows your voice. Audio never leaves your device.")
                         }
+                        Section("External Display & Captions") {
+                            Button {
+                                showDisplaySettings = true
+                            } label: {
+                                Label(
+                                    externalDisplay.isConnected ? "Display & Captions (Connected)" : "Display & Captions",
+                                    systemImage: "airplayvideo"
+                                )
+                            }
+                            if store.isPro {
+                                Toggle(isOn: Binding(
+                                    get: { externalDisplay.isMirrorFlipped },
+                                    set: { externalDisplay.setMirrorFlipped($0, isPro: store.isPro) }
+                                )) {
+                                    Label("External Mirror Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                                }
+                                Toggle(isOn: $captionsEnabled) {
+                                    Label("On-Device Captions", systemImage: "captions.bubble")
+                                }
+                            } else {
+                                Button {
+                                    paywallFeature = .externalDisplay
+                                } label: {
+                                    Label("External Display (Pro)", systemImage: "lock.fill")
+                                }
+                                Button {
+                                    paywallFeature = .captions
+                                } label: {
+                                    Label("On-Device Captions (Pro)", systemImage: "lock.fill")
+                                }
+                            }
+                        }
                         #if DEBUG
                         Toggle(isOn: $store.debugUnlock) {
                             Label("Unlock Pro for testing", systemImage: "hammer")
@@ -132,6 +167,12 @@ struct ScriptListView: View {
             }
             .sheet(item: $paywallFeature) { feature in
                 PaywallView(feature: feature).environmentObject(store)
+            }
+            .sheet(isPresented: $showDisplaySettings) {
+                ExternalDisplaySettingsSheet(coordinator: externalDisplay) { feature in
+                    paywallFeature = feature
+                }
+                .environmentObject(store)
             }
             .navigationSplitViewColumnWidth(min: 280, ideal: 340, max: 420)
         } detail: {

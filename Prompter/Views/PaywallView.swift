@@ -32,6 +32,10 @@ struct PaywallView: View {
                         .foregroundStyle(LensGlassColor.secondaryLabel)
                     if feature == .voiceFollow {
                         featureRow("waveform", "Voice-follow scrolling: your script follows your voice on-device at your pace")
+                    } else if feature == .externalDisplay {
+                        featureRow("airplayvideo", "External display & AirPlay prompter feed with independent beam-splitter mirror flip")
+                    } else if feature == .captions {
+                        featureRow("captions.bubble", "On-device captions exported as .srt and .vtt files alongside your recordings")
                     }
                     featureRow("video.fill", "Record yourself with the front camera while your script scrolls, saved to Photos")
                     featureRow("keyboard", "Keyboard and clicker control: space to play/pause, arrows for speed and markers, ⌘+/⌘− for text size")
@@ -40,6 +44,12 @@ struct PaywallView: View {
                     featureRow("clock.fill", "Estimated read time for every script")
                     if feature != .voiceFollow {
                         featureRow("waveform", "Voice-follow scrolling: your script follows your voice on-device at your pace")
+                    }
+                    if feature != .externalDisplay {
+                        featureRow("airplayvideo", "External display & AirPlay prompter feed with independent beam-splitter mirror flip")
+                    }
+                    if feature != .captions {
+                        featureRow("captions.bubble", "On-device captions exported as .srt and .vtt files alongside your recordings")
                     }
 
                     if store.isPro {

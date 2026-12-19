@@ -259,4 +259,16 @@ enum OnDeviceRecognition {
         request.taskHint = .dictation
         return request
     }
+
+    /// Builds a file-based recognition request that can only run on the device, or nil if the
+    /// recognizer can't do on-device recognition. There is no path that returns a network request.
+    static func makeURLRequest(for recognizer: SFSpeechRecognizer, url: URL) -> SFSpeechURLRecognitionRequest? {
+        guard recognizer.supportsOnDeviceRecognition else { return nil }
+        let request = SFSpeechURLRecognitionRequest(url: url)
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = false
+        request.taskHint = .dictation
+        request.addsPunctuation = true
+        return request
+    }
 }

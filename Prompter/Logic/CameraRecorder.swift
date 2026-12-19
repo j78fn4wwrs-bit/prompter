@@ -12,6 +12,9 @@ final class CameraRecorder: NSObject, ObservableObject, AVCaptureFileOutputRecor
     @Published private(set) var isRecording: Bool = false
     @Published private(set) var isReady: Bool = false
     @Published var statusMessage: String?
+    /// Optional callback invoked on main queue with a temporary copy of the finished recording
+    /// when post-recording processing (such as on-device captions) is enabled. Caller removes the file.
+    var onRecordingFinished: ((URL) -> Void)?
 
     let session = AVCaptureSession()
     private let movieOutput = AVCaptureMovieFileOutput()
@@ -228,6 +231,13 @@ final class CameraRecorder: NSObject, ObservableObject, AVCaptureFileOutputRecor
                 try? FileManager.default.removeItem(at: outputFileURL)
                 DispatchQueue.main.async { self.statusMessage = "Recording failed, so nothing was saved." }
                 return
+            }
+        }
+        if let callback = onRecordingFinished {
+            let captionCopy = FileManager.default.temporaryDirectory
+                .appendingPathComponent("prompter-captions-\(UUID().uuidString).mov")
+            if (try? FileManager.default.copyItem(at: outputFileURL, to: captionCopy)) != nil {
+                DispatchQueue.main.async { callback(captionCopy) }
             }
         }
         saveToPhotos(outputFileURL)

@@ -36,4 +36,6 @@ enum PrefKey {
     static let voiceFollowEnabled = "voiceFollowEnabled"
     static let voiceFollowLocale = "voiceFollowLocale"
     static let voiceFollowSeenIntro = "voiceFollowSeenIntro"
+    static let externalDisplayMirror = "externalDisplayMirror"
+    static let captionsEnabled = "captionsEnabled"
 }

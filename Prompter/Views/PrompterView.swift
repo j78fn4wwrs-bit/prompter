@@ -15,7 +15,14 @@ struct PrompterView: View {
     @AppStorage(PrefKey.voiceFollowEnabled) private var voiceFollowEnabled: Bool = false
     @AppStorage(PrefKey.voiceFollowLocale) private var voiceFollowLocale: String = ""
     @AppStorage(PrefKey.voiceFollowSeenIntro) private var voiceFollowSeenIntro: Bool = false
+    @AppStorage(PrefKey.captionsEnabled) private var captionsEnabled: Bool = CaptionSettings.defaultEnabled
     @State private var showVoiceIntro = false
+    @State private var showDisplaySettings = false
+    @State private var captionExportResult: CaptionExportResult?
+    @State private var captionFallbackMessage: String?
+    @State private var showCaptionExport = false
+    @State private var captionTask: Task<Void, Never>?
+    @ObservedObject private var externalDisplay = ExternalDisplayCoordinator.shared
     @AppStorage(RemotePrefKey.allowRemote) private var allowRemote: Bool = false
 
     @AppStorage(PrefKey.speed) private var speed: Double = 60
@@ -199,6 +206,10 @@ struct PrompterView: View {
         .focusEffectDisabled()
         .onKeyPress(phases: .down) { press in handleKey(press) }
         .onAppear {
+            syncExternalDisplay()
+            camera.onRecordingFinished = { [self] url in
+                handleRecordingFinishedForCaptions(url: url)
+            }
             engine.speed = speed
             if fontSize < fontRange.lowerBound || fontSize > fontRange.upperBound {
                 fontSize = min(max(fontSize, fontRange.lowerBound), fontRange.upperBound)
@@ -276,9 +287,22 @@ struct PrompterView: View {
             }
             sendRemoteState()
         }
+        .onChange(of: engine.offset) { _, newOffset in
+            externalDisplay.updateOffset(newOffset, isPro: store.isPro)
+        }
+        .onChange(of: fontSize) { _, _ in syncExternalDisplay() }
+        .onChange(of: textHex) { _, _ in syncExternalDisplay() }
+        .onChange(of: backgroundHex) { _, _ in syncExternalDisplay() }
+        .onChange(of: store.isPro) { _, newPro in
+            externalDisplay.syncProStatus(newPro)
+            syncExternalDisplay()
+        }
         .onDisappear {
             countdownTask?.cancel()
             hudTask?.cancel()
+            captionTask?.cancel()
+            camera.onRecordingFinished = nil
+            externalDisplay.clearActiveScript(isPro: store.isPro)
             voice.stop()
             engine.reset()
             camera.stopSession()
@@ -302,6 +326,15 @@ struct PrompterView: View {
         }
         .sheet(isPresented: $showHelp, onDismiss: { keyboardFocused = true }) {
             helpSheet
+        }
+        .sheet(isPresented: $showDisplaySettings, onDismiss: { keyboardFocused = true }) {
+            ExternalDisplaySettingsSheet(coordinator: externalDisplay) { feature in
+                paywallFeature = feature
+            }
+            .environmentObject(store)
+        }
+        .sheet(isPresented: $showCaptionExport, onDismiss: { keyboardFocused = true }) {
+            CaptionExportSheet(result: captionExportResult, fallbackMessage: captionFallbackMessage)
         }
         .sheet(isPresented: showRenameAlert, onDismiss: { keyboardFocused = true }) {
             if let offset = renameOffset {
@@ -541,6 +574,9 @@ struct PrompterView: View {
                                 Label(showMarkerRail ? "Hide Markers Panel" : "Show Markers Panel",
                                       systemImage: "sidebar.right")
                             }
+                        }
+                        Button { showDisplaySettings = true } label: {
+                            Label("Display & Captions", systemImage: "airplayvideo")
                         }
                         Button { showHelp = true } label: {
                             Label("Keyboard Shortcuts", systemImage: "keyboard")
@@ -1113,6 +1149,49 @@ struct PrompterView: View {
         // Stop when the last line reaches the reading line.
         engine.maxOffset = max(0, contentHeight - scaledFont)
         if engine.offset > engine.maxOffset { engine.offset = engine.maxOffset }
+    }
+
+    // MARK: - External Display & On-Device Captions (1.3)
+
+    private func syncExternalDisplay() {
+        externalDisplay.updatePrompter(
+            title: script.title,
+            text: script.text,
+            offset: engine.offset,
+            fontSize: fontSize,
+            textHex: textHex,
+            backgroundHex: backgroundHex,
+            horizontalMargin: max(24, viewWidth * 0.08),
+            readingLineFraction: 0.25,
+            isPro: store.isPro
+        )
+    }
+
+    private func handleRecordingFinishedForCaptions(url: URL) {
+        guard CaptionSettings.isEffectivelyEnabled(userSetting: captionsEnabled, isPro: store.isPro) else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        let locale = SpeechLocaleResolver.candidate(setting: voiceFollowLocale)
+        captionTask?.cancel()
+        captionTask = Task {
+            defer { try? FileManager.default.removeItem(at: url) }
+            let transcriber = OnDeviceCaptionTranscriber()
+            do {
+                let result = try await transcriber.generateSidecars(for: url, locale: locale)
+                await MainActor.run {
+                    self.captionExportResult = result
+                    self.captionFallbackMessage = nil
+                    self.showCaptionExport = true
+                }
+            } catch {
+                await MainActor.run {
+                    self.captionExportResult = nil
+                    self.captionFallbackMessage = error.localizedDescription
+                    self.showCaptionExport = true
+                }
+            }
+        }
     }
 
     private func flash(_ message: String) {
